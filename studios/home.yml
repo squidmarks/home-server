@@ -79,6 +79,11 @@ services:
       # web apps' copy. Without it every REST call runs as the fallback user.
       STUDIO_HOP_KEY: ${STUDIO_HOP_KEY}
       DEPLOYMENTS_DIR: /deployments
+      # Each application's sign-in entry and pinned customer (ADR-0140). All
+      # three run with sign-in off (*_REQUIRE_AUTH=false), so they accept no
+      # Keycloak issuer or client; the entry only pins the customer their data
+      # is stored under. The service refuses a customer outside it.
+      APPLICATION_AUTH: '{"witness-agent-studio":{"issuers":[],"clients":[],"customer":"dev-customer"},"home-agent-studio":{"issuers":[],"clients":[],"customer":"dev-customer"},"admin-studio":{"issuers":[],"clients":[],"customer":"dev-customer"}}'
       DEFAULT_MODEL: ${DEFAULT_MODEL:-claude-sonnet-5}
       ROUTER_MODEL: ${DEFAULT_MODEL:-claude-sonnet-5}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
@@ -260,7 +265,8 @@ services:
       AUTH_PROXY_EMAIL_HEADER: X-Auth-Request-Email
       # The same STUDIO_HOP_KEY as the agent-service's (AS-0089).
       STUDIO_HOP_KEY: ${STUDIO_HOP_KEY}
-      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      # Its own session secret, so one studio's session cookie is no good at another (ADR-0140).
+      NEXTAUTH_SECRET: ${HOME_NEXTAUTH_SECRET:-${NEXTAUTH_SECRET}}
       NEXTAUTH_URL: https://home.${STUDIOS_DOMAIN}
     depends_on:
       - agent-service
@@ -286,7 +292,8 @@ services:
       AUTH_PROXY_EMAIL_HEADER: X-Auth-Request-Email
       # The same STUDIO_HOP_KEY as the agent-service's (AS-0089).
       STUDIO_HOP_KEY: ${STUDIO_HOP_KEY}
-      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      # Its own session secret, so one studio's session cookie is no good at another (ADR-0140).
+      NEXTAUTH_SECRET: ${WITNESS_NEXTAUTH_SECRET:-${NEXTAUTH_SECRET}}
       NEXTAUTH_URL: https://witness.${STUDIOS_DOMAIN}
     depends_on:
       - agent-service
