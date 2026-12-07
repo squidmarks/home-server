@@ -19,8 +19,10 @@
 import http from "node:http";
 import path from "node:path";
 import os from "node:os";
-import { spawn } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { ADAPTERS, adapterFor, detect } from "./adapters/index.mjs";
+import { autoloadTarget, readLastModel, writeLastModel } from "./last-model.mjs";
 import { energyOf, powerConfig, readPlug } from "./power.mjs";
 import { MODELS, engineModelId, modelFor, residentFrom, withAnthropicFields } from "./models.mjs";
 import { countImages, trimImages } from "./images.mjs";
@@ -42,6 +44,20 @@ const MIN_RESIDENCY_MS = Number(process.env.MIN_RESIDENCY_MS || 10 * 60_000);
 // What a cold start costs, for Retry-After. Only a hint: the real wait is
 // whatever the engine takes, and the caller re-checks rather than trusting it.
 const SWAP_HINT_S = Number(process.env.SWAP_HINT_S || 240);
+// The model the card last held, so a reboot does not leave it empty. Outside
+// ~/infra on purpose: deploy.sh rsyncs that tree and would clobber state kept in
+// it. AUTOLOAD=0 turns the behaviour off.
+const LAST_MODEL_FILE = process.env.LAST_MODEL_FILE
+  || path.join(process.env.STATE_DIRECTORY || path.join(os.homedir(), ".local", "state", "llm-shim"), "last-model.json");
+const AUTOLOAD = process.env.AUTOLOAD !== "0";
+// How long after the shim starts before it concludes nothing is coming up by
+// itself: docker and the network may not have settled in the first moments.
+const AUTOLOAD_GRACE_MS = Number(process.env.AUTOLOAD_GRACE_MS || 60_000);
+// Between automatic load attempts, so a model that will not start is not retried
+// by every request that arrives while it is down.
+const AUTOLOAD_RETRY_MS = Number(process.env.AUTOLOAD_RETRY_MS || 5 * 60_000);
+let lastAutoloadAt = 0;
+const run = promisify(execFile);
 
 // Requests in flight. The engine's own per-request numbers survive concurrency;
 // anything BRACKETED does not. A wall-socket reading cannot be divided between
@@ -62,6 +78,9 @@ let residentAt = 0;
 // request\'s TTFT and making the model look catastrophically slow.
 let pendingSwapMs = null;
 let residentSince = 0;
+// The id last written to LAST_MODEL_FILE. Read once at start, so a resident
+// model that matches it is not rewritten.
+let lastSaved = readLastModel(LAST_MODEL_FILE);
 
 const json = (res, code, body) => {
   const s = JSON.stringify(body);
@@ -92,7 +111,59 @@ async function residentModel(adapter, { maxAgeMs = 5000 } = {}) {
   } catch { /* engine down or starting */ }
   resident = residentFrom(served);
   residentAt = Date.now();
+  // Remember what the engine says it holds, whoever put it there: an admin
+  // switch, a script run by hand, or a container docker brought back. Written
+  // only on a change, so this is not a disk write per request.
+  if (resident && resident.id !== lastSaved && writeLastModel(LAST_MODEL_FILE, resident.id)) {
+    lastSaved = resident.id;
+  }
   return resident;
+}
+
+/**
+ * Is an engine on its way up that the shim did not start? A container docker
+ * restarts at boot, or a unit systemd does, answers nothing for minutes while
+ * it loads; to /health that looks the same as an empty card. Replacing it would
+ * throw the load away, so ask the host instead. Any failure to ask counts as
+ * "nothing starting": the worst case is a redundant load, not a stuck box.
+ */
+async function engineStarting() {
+  const yes = async (cmd, args) => { try { return (await run(cmd, args, { timeout: 5000 })).stdout.trim() !== ""; } catch { return false; } };
+  return (
+    (await yes("docker", ["ps", "-q", "--filter", "name=vllm", "--filter", "status=running"]))
+    || (await yes("pgrep", ["-f", "serve/server.py --engine strata"]))
+    || (await run("systemctl", ["is-active", "llama-server"], { timeout: 5000 }).then(r => r.stdout.trim() === "active", () => false))
+  );
+}
+
+/**
+ * Load the remembered model if, and only if, the card is empty. Returns the
+ * model it started loading, or null when it did nothing. Called once after boot
+ * and again by a request that finds no engine, so the first caller after a
+ * restart starts the load instead of waiting for someone at the admin page.
+ */
+async function loadLastModelIfEmpty() {
+  if (!AUTOLOAD || !SWITCH_CMD) return null;
+  const last = readLastModel(LAST_MODEL_FILE);
+  if (!last) return null;
+  const engineUp = Boolean(await currentBackend());
+  const target = autoloadTarget({
+    last,
+    switching,
+    engineUp,
+    engineStarting: engineUp ? false : await engineStarting(),
+  });
+  // Two requests can both get here across the awaits above; the first to reach
+  // this line wins, because runSwitch sets `switching` before it returns.
+  if (!target || (switching && !switching.finishedAt)) return null;
+  // A load that failed leaves the card empty again, and every request after it
+  // would otherwise start the same doomed load. Once per cooldown; the admin
+  // page is the way to choose something else.
+  if (Date.now() - lastAutoloadAt < AUTOLOAD_RETRY_MS) return null;
+  lastAutoloadAt = Date.now();
+  console.log(`no engine is running; loading ${target}, the model held last`);
+  runSwitch(modelFor(target));
+  return target;
 }
 
 /**
@@ -579,7 +650,21 @@ export const server = http.createServer(async (req, res) => {
     if (url.pathname === "/health") return json(res, 200, { ok: true, backend: (await currentBackend())?.id ?? null });
 
     const adapter = await currentBackend();
-    if (!adapter) return json(res, 503, { error: { message: "no local inference engine is running" } });
+    if (!adapter) {
+      // Nothing is serving. After a restart that is the normal state, and the
+      // request that finds it starts loading what the card held last.
+      const loading = (await loadLastModelIfEmpty()) ?? (switching && !switching.finishedAt ? switching.to : null);
+      res.writeHead(503, { "content-type": "application/json", "retry-after": String(SWAP_HINT_S) });
+      return res.end(JSON.stringify({
+        error: {
+          message: loading
+            ? `no engine was running; loading ${modelFor(loading)?.name ?? loading}. Retry shortly.`
+            : "no local inference engine is running",
+          type: loading ? "model_loading" : "no_backend",
+        },
+        loading,
+      }));
+    }
     return await proxy(req, res, adapter);
   } catch (e) {
     return json(res, 500, { error: { message: e.message } });
@@ -588,4 +673,12 @@ export const server = http.createServer(async (req, res) => {
 
 if (process.argv[1]?.endsWith("server.mjs")) {
   server.listen(PORT, HOST, () => console.log(`llm-shim on ${HOST}:${PORT}`));
+  // After a restart, load the model the card last held -- once the grace period
+  // says nothing is coming up on its own.
+  setTimeout(() => loadLastModelIfEmpty().catch(e => console.log(`autoload: ${e.message}`)), AUTOLOAD_GRACE_MS).unref();
+  // Keep the remembered model current without waiting for a request to ask, so
+  // a switch made by hand is still the one that comes back after a reboot.
+  setInterval(async () => {
+    try { const a = await currentBackend(); if (a) await residentModel(a, { maxAgeMs: 0 }); } catch { /* next tick */ }
+  }, 60_000).unref();
 }
