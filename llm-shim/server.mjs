@@ -24,7 +24,7 @@ import { promisify } from "node:util";
 import { ADAPTERS, adapterFor, detect } from "./adapters/index.mjs";
 import { autoloadTarget, readLastModel, writeLastModel } from "./last-model.mjs";
 import { energyOf, powerConfig, readPlug } from "./power.mjs";
-import { MODELS, engineModelId, modelFor, residentFrom, withAnthropicFields } from "./models.mjs";
+import { MODELS, SLOT, engineModelId, modelFor, residentFrom, withAnthropicFields } from "./models.mjs";
 import { countImages, trimImages } from "./images.mjs";
 import { readGpu, readHost, queueFrom } from "./telemetry.mjs";
 import { isProfileName, switcherFor, readProfile } from "./profiles.mjs";
@@ -32,7 +32,7 @@ import { isProfileName, switcherFor, readProfile } from "./profiles.mjs";
 const PORT = Number(process.env.PORT || 8091);
 const HOST = process.env.HOST || "0.0.0.0";
 const SWITCH_CMD = process.env.SWITCH_CMD || "";
-// profiles.sh and vllm-profiles.sh live beside switch-engine.sh.
+// profiles.sh lives beside switch-engine.sh.
 const SCRIPT_DIR = process.env.PROFILE_DIR || (SWITCH_CMD ? path.dirname(SWITCH_CMD) : "");
 const POWER = powerConfig();
 const IDLE_WATTS = process.env.POWER_IDLE_WATTS ? Number(process.env.POWER_IDLE_WATTS) : null;
@@ -131,7 +131,6 @@ async function engineStarting() {
   const yes = async (cmd, args) => { try { return (await run(cmd, args, { timeout: 5000 })).stdout.trim() !== ""; } catch { return false; } };
   return (
     (await yes("docker", ["ps", "-q", "--filter", "name=vllm", "--filter", "status=running"]))
-    || (await yes("pgrep", ["-f", "serve/server.py --engine strata"]))
     || (await run("systemctl", ["is-active", "llama-server"], { timeout: 5000 }).then(r => r.stdout.trim() === "active", () => false))
   );
 }
@@ -188,7 +187,9 @@ async function collect(adapter, { body, before, exclusive }) {
     schedule: POWER.schedule,
     ratePerKwh: POWER.ratePerKwh,
   });
-  const out = { engine: adapter.id };
+  // Which model answered, not which one was asked for: a caller addresses the
+  // slot, and what is behind it is the only thing a result can be attributed to.
+  const out = { engine: adapter.id, model: resident?.id ?? null };
   if (engine) out.server = engine;
   // Spent once. A cold start belongs to the switch, not to whichever request
   // happened to arrive first -- charging it to that request is the same
@@ -222,8 +223,9 @@ async function proxy(req, res, adapter) {
   for await (const c of req) chunks.push(c);
   let raw = Buffer.concat(chunks);
   // Two rewrites, and only these; any other body is forwarded byte for byte.
-  //   - An Anthropic-facing id (see anthropicId in models.mjs) names a model
-  //     the engine has never heard of, so it is pointed at the real one.
+  //   - A request for the Qwen slot, or for any name it has answered to (the
+  //     Anthropic route included), is pointed at the model that is resident,
+  //     under the name that engine serves.
   //   - A conversation carrying more images than the engine takes keeps only
   //     the newest (see images.mjs); otherwise every later turn is refused.
   let imagesDropped = 0;
@@ -231,7 +233,7 @@ async function proxy(req, res, adapter) {
     try {
       let parsed = JSON.parse(raw.toString("utf8"));
       let changed = false;
-      const real = engineModelId(parsed?.model);
+      const real = engineModelId(parsed?.model, await residentModel(adapter));
       if (typeof parsed?.model === "string" && real !== parsed.model) {
         parsed = { ...parsed, model: real };
         changed = true;
@@ -252,36 +254,6 @@ async function proxy(req, res, adapter) {
   // simply did not look at its picture.
   if (imagesDropped) res.setHeader("x-shim-images-dropped", String(imagesDropped));
   const wantsMetrics = url.pathname.endsWith("/chat/completions") || url.pathname.endsWith("/completions");
-
-  // A request for a model that is not loaded is answered NOW, not held open
-  // while the GPU loads it. agent-service gives this shim 300s and then retries
-  // three times; a cold start is budgeted at 15-20 minutes by the switch
-  // scripts themselves. Blocking would burn a quarter of an hour on a dead
-  // spinner and end in a timeout that says nothing. A 503 that names what is
-  // loaded and what was asked for is something a studio can actually render.
-  if (wantsMetrics) {
-    let want = null;
-    try { want = modelFor(JSON.parse(raw.toString("utf8"))?.model); } catch { /* not json */ }
-    const have = await residentModel(adapter);
-    // Unknown ids fall through on purpose: the engine may serve names this
-    // registry has never heard of, and its own error is better than our guess.
-    if (want && have && want.id !== have.id) {
-      const loading = switching && !switching.finishedAt ? switching.to : null;
-      res.writeHead(503, { "content-type": "application/json", "retry-after": String(SWAP_HINT_S) });
-      return res.end(JSON.stringify({
-        error: {
-          message: loading
-            ? `loading ${loading}; ${have.name} is still serving. Retry shortly.`
-            : `${want.name} is not loaded (${have.name} is). Switch models from the admin page, then retry.`,
-          type: "model_not_resident",
-          code: "model_not_resident",
-        },
-        requested: want.id,
-        resident: have.id,
-        loading,
-      }));
-    }
-  }
 
   inFlight += 1;
   const soleAtStart = inFlight === 1;
@@ -514,6 +486,8 @@ export const server = http.createServer(async (req, res) => {
         // to load. A studio addresses models by these ids; the engine behind
         // one is ours to change and not the studio\'s to know.
         model: have?.id ?? null,
+        // What callers address. Whichever model is resident answers for it.
+        slot: { id: SLOT.id, name: SLOT.name },
         models: Object.entries(MODELS).map(([id, m]) => ({
           id, name: m.name, engine: m.engine, resident: have?.id === id,
         })),

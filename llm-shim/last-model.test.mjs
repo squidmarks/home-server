@@ -16,8 +16,8 @@ test("a model written is the model read back", () => {
 test("a later write replaces the earlier one", () => {
   const f = tmp();
   writeLastModel(f, "local-qwen3.8-27b-mxfp4");
-  writeLastModel(f, "local-gemma-4-26b-a4b");
-  assert.equal(readLastModel(f), "local-gemma-4-26b-a4b");
+  writeLastModel(f, "local-qwen4-35b-a3b");
+  assert.equal(readLastModel(f), "local-qwen4-35b-a3b");
 });
 
 test("a missing, corrupt or foreign state file reads as nothing", () => {

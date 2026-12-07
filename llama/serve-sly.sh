@@ -1,6 +1,18 @@
 #!/usr/bin/env bash
 # Qwen3.8-27B on vLLM, via SlyBase's prebuilt sly-radiance image. The primary
-# engine on this box since 2026-09-30.
+# engine on this box since 2026-09-30; on 1.15.7 (ROCm 10.1) since 2026-12-07.
+#
+# 1.15.7 against the 0.4.0 it replaced, same weights, same suite (bench/quickbench.py):
+# decode 68 -> 105 tok/s (96 at 32k depth), prefill +10-30%, 8-stream throughput
+# 332 -> 386 tok/s, a repeated 16k prompt 0.61 -> 0.28 s; answers unchanged. The
+# KV pool is a little smaller (281k tokens against 308k; it still holds a 262k
+# request). The launch is the reference one of the newer image adopted as a
+# package: R4D_HYBRID prefill attention, 0.98 memory utilisation with
+# FULL_DECODE_ONLY graphs, 4096-token prefill chunks, per-sequence adaptive verify
+# width, wide decode band, greedy drafting. Ours: the AMD Quark weights, the local
+# drafter, one image per prompt, the tool and reasoning parsers.
+# Rollback: SLY_IMAGE=ghcr.io/slybase/vllm-sly-radiance:0.4.0-rocm10.0 with the
+# 0.4.0 flags (git history of this file).
 #
 #   ./serve-sly.sh            start it (idempotent: replaces a running one)
 #   ./serve-sly.sh stop       stop and remove it
@@ -19,7 +31,7 @@
 # novel generation measures 59-63, and agentic turns 72.
 set -euo pipefail
 
-IMAGE="${SLY_IMAGE:-ghcr.io/slybase/vllm-sly-radiance:0.4.0-rocm10.0}"
+IMAGE="${SLY_IMAGE:-ghcr.io/slybase/vllm-sly-radiance:1.15.7-rocm10.1}"
 NAME="${SLY_CONTAINER:-vllm-sly}"
 PORT="${SLY_PORT:-8080}"
 MODELS="${MODELS:-$HOME/models}"
@@ -53,7 +65,7 @@ stop_sly() {
 # torch traceback that names nothing about caches. Clear them when you change
 # one of those, not when you change a sampling default.
 drop_caches() {
-  for v in vllm-sly-cache triton-sly-cache aiter-sly-cache; do
+  for v in vllm-sly-cache-1157 triton-sly-cache-1157 aiter-sly-cache-1157; do
     docker volume rm "$v" >/dev/null 2>&1 || true
   done
   echo ">>> compile caches cleared; expect a ~10 minute first start"
@@ -91,26 +103,27 @@ docker run -d --name "$NAME" --restart unless-stopped \
   --security-opt seccomp=unconfined --ipc=host -p "${PORT}:8000" \
   -v "$HF_CACHE:/root/.cache/huggingface" \
   -v "$MODELS:/models" \
-  -v vllm-sly-cache:/root/.cache/vllm -v triton-sly-cache:/root/.triton -v aiter-sly-cache:/root/.aiter \
+  -v vllm-sly-cache-1157:/root/.cache/vllm -v triton-sly-cache-1157:/root/.triton -v aiter-sly-cache-1157:/root/.aiter \
   -e HIP_VISIBLE_DEVICES=0 -e GPU_MAX_HW_QUEUES=2 \
   -e RADIANCE_MXFP4=1 -e RADIANCE_MXFP4_W4A8=1 -e RADIANCE_MXFP4_W4A8_MIN_M=0 \
   -e RADIANCE_MXFP4_DECODE_MAX_M=128 -e RADIANCE_MXFP4_A_TILED_MIN_M=513 \
   -e RADIANCE_MXFP4_WPERM=1 -e RADIANCE_LMHEAD_INT4=1 \
   -e RADIANCE_FUSED_NORM_QUANT=1 -e RADIANCE_KV_GROUP_SIZE=8 \
   -e RADIANCE_EMBED_INT8=1 -e RADIANCE_EMBED_BITS=4 \
+  -e RADIANCE_MXFP4_WIDE_MAX_M=192 -e RADIANCE_ADAPTIVE_WIDTH=perseq \
   "$IMAGE" \
   --model "$MODEL_REPO" --quantization quark \
   --served-model-name local-qwen3.8-27b-mxfp4 Qwen3.8 "$MODEL_REPO" \
-  --max-model-len "$MAXLEN" --gpu-memory-utilization 0.96 \
+  --max-model-len "$MAXLEN" --gpu-memory-utilization "${SLY_UTIL:-0.98}" \
   --kv-cache-dtype fp8 --mamba-ssm-cache-dtype bfloat16 \
   --speculative-config.method dflash \
   --speculative-config.model "$DRAFTER" \
   --speculative-config.num_speculative_tokens 7 \
-  --speculative-config.draft_sample_method probabilistic \
+  --speculative-config.draft_sample_method greedy \
   --speculative-config.attention_backend TRITON_ATTN \
-  --attention-backend ROCM_AITER_UNIFIED_ATTN \
-  --max-num-seqs 8 --max-num-batched-tokens 2048 \
-  --compilation-config.cudagraph_mode FULL_AND_PIECEWISE \
+  --attention-backend R4D_HYBRID \
+  --max-num-seqs 8 --max-num-batched-tokens 4096 \
+  --compilation-config.cudagraph_mode FULL_DECODE_ONLY \
   --compilation-config.cudagraph_capture_sizes '[8,16,24,32,40,48,56,64]' \
   --enable-prefix-caching \
   --limit-mm-per-prompt.image 1 --limit-mm-per-prompt.video 0 \

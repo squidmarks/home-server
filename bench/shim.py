@@ -5,7 +5,7 @@
     shim.py describe           JSON: what is serving right now (recorded with results)
     shim.py set <profile>      switch profile and wait until it is the one running
 
-Replaces calling llama/profiles.sh and llama/vllm-profiles.sh on the box, so the
+Replaces calling llama/profiles.sh on the box, so the
 bench can run on another machine. It is also the better witness: those scripts
 read a name file, which said vLLM was "down" with no profile while the shim --
 asking the running container -- knew it was up on `sly`. Everything here is

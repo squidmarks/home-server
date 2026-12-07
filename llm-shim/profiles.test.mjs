@@ -37,11 +37,11 @@ test("the offered profiles come from the switcher, not a copy kept here", () => 
 });
 
 test("sly is reported as itself, not as the name file's stale answer", async () => {
-  // vllm-profiles.sh keeps a name file and answers "short-dflash" from it even
-  // now, with sly running and the radiance build down. Reporting that would be
-  // a claim about an engine that is not up -- the failure this service exists
-  // to prevent. The running container decides.
-  const sw = await switcherFor("vllm", { dir: "/x", dockerPs: async () => ["vllm-sly", "mongo"] });
+  // The old vLLM launcher kept a name file and answered "short-dflash" from it
+  // even with sly running. Reporting that would be a claim about an engine that
+  // is not up -- the failure this service exists to prevent. The engine that is
+  // running decides, and sly is one fixed configuration.
+  const sw = await switcherFor("vllm", { dir: "/x" });
   assert.equal(sw.switchable, false);
   assert.equal(sw.fixed, "sly");
   assert.equal(sw.script, null);
@@ -51,17 +51,11 @@ test("sly is reported as itself, not as the name file's stale answer", async () 
   assert.deepEqual(p.available, []);
 });
 
-test("the radiance build still gets its own switcher when it is the one up", async () => {
-  const sw = await switcherFor("vllm", { dir: "/x", dockerPs: async () => ["vllmmxfp4074"] });
-  assert.equal(sw.switchable, true);
-  assert.equal(sw.script, "/x/vllm-profiles.sh");
-});
-
 test("llama always uses profiles.sh; an unknown engine has no switcher", async () => {
-  const sw = await switcherFor("llama", { dir: "/x", dockerPs: async () => [] });
+  const sw = await switcherFor("llama", { dir: "/x" });
   assert.equal(sw.script, "/x/profiles.sh");
   assert.equal(sw.switchable, true);
-  assert.equal(await switcherFor("nonsense", { dir: "/x", dockerPs: async () => [] }), null);
+  assert.equal(await switcherFor("nonsense", { dir: "/x" }), null);
 });
 
 test("a switcher that will not answer leaves the profile unknown, not wrong", async () => {
@@ -69,10 +63,4 @@ test("a switcher that will not answer leaves the profile unknown, not wrong", as
   const p = await readProfile(sw, { exec: async () => { throw new Error("no such file"); } });
   assert.equal(p.profile, null);
   assert.deepEqual(p.available, []);
-});
-
-test("strata is one fixed configuration", async () => {
-  const sw = await switcherFor("strata", { dir: "/x", dockerPs: async () => [] });
-  assert.equal(sw.switchable, false);
-  assert.equal(sw.fixed, "coder-iq1_m-262k");
 });

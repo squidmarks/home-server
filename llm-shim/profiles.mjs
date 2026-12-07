@@ -9,12 +9,10 @@
 //
 // Two rules carried over from the rest of this service:
 //
-//   Observed, not claimed. vllm-profiles.sh keeps a name file, and with sly
-//   running it still answers "short-dflash" -- a profile belonging to an engine
-//   that is not up. A label read from a file that nothing verifies is how a
-//   whole benchmark sweep once ran against a dead engine with every check
-//   reporting fine. So the container actually serving decides first, and the
-//   name file is only consulted when it is the engine that file describes.
+//   Observed, not claimed. A label read from a file that nothing verifies is how
+//   a whole benchmark sweep once ran against a dead engine with every check
+//   reporting fine, so the engine actually serving decides which script is asked
+//   and what its configuration is called.
 //
 //   A request body is never an argument. This service proxies untrusted bodies.
 //   A profile name is checked against a strict shape, passed as one argv
@@ -57,34 +55,16 @@ export function listFrom(stdout) {
 /**
  * Which script manages the engine that is up, and what to call its config.
  *
- * serve-sly.sh has no profile machinery -- it is one fixed configuration -- so
- * its profile is reported as a fixed name and it accepts no switches. Saying
- * "short-dflash" there, because a name file still holds that, would be a claim
- * about an engine that is not running.
+ * The vLLM engine (serve-sly.sh) has no profile machinery -- it is one fixed
+ * configuration -- so its profile is reported as a fixed name and it accepts no
+ * switches. llama.cpp's configurations are composed by profiles.sh.
  */
-export async function switcherFor(engineId, { dir, dockerPs = defaultDockerPs } = {}) {
+export async function switcherFor(engineId, { dir } = {}) {
   if (engineId === "llama") {
     return { script: path.join(dir, "profiles.sh"), engine: "llama", switchable: true };
   }
-  if (engineId === "strata") {
-    // One fixed configuration, like sly; serve-strata.sh picks the config file.
-    return { script: null, engine: "strata", switchable: false, fixed: "coder-iq1_m-262k" };
-  }
   if (engineId !== "vllm") return null;
-  const names = await dockerPs();
-  if (names.some(n => /vllm-sly/.test(n))) {
-    return { script: null, engine: "vllm", switchable: false, fixed: "sly" };
-  }
-  return { script: path.join(dir, "vllm-profiles.sh"), engine: "vllm", switchable: true };
-}
-
-async function defaultDockerPs() {
-  try {
-    const { stdout } = await run("docker", ["ps", "--format", "{{.Names}}"], { timeout: 3000 });
-    return stdout.split("\n").map(s => s.trim()).filter(Boolean);
-  } catch {
-    return [];
-  }
+  return { script: null, engine: "vllm", switchable: false, fixed: "sly" };
 }
 
 /** The profile actually running, and what else this engine offers. */
