@@ -5,6 +5,7 @@
 #   ./switch-engine.sh qwen-vllm    Qwen3.8 MXFP4 on vLLM  (8080)
 #   ./switch-engine.sh gemma-vllm   Gemma 4 26B A4B on vLLM (8080)
 #   ./switch-engine.sh qwen-llama   Qwen3.8 Q4_K_M on llama.cpp (8090)
+#   ./switch-engine.sh qwen4-llama  Qwen4-35B-A3B UD-Q4_K_XL on llama.cpp (8090)
 #   ./switch-engine.sh coder-strata Qwen3.8-Flash-Next Coder IQ1_M on Strata (8092)
 #   ./switch-engine.sh llama|vllm   the old engine-only names, still accepted
 #
@@ -65,6 +66,19 @@ case "$TARGET" in
     echo ">>> starting llama.cpp on profile $PROFILE"
     "$HERE/profiles.sh" set "$PROFILE" || exit 3
     ;;
+  qwen4-llama)
+    # Its own llama.cpp build (the other profiles' is too old for the model's
+    # architecture), so it takes its own profile rather than $PROFILE. Measured on
+    # the R9700 (2026-12-05): Vulkan decodes ~87 tok/s and prefills ~3,500 against
+    # HIP's ~63 and ~2,500, and MTP buys ~3% decode for ~9% prefill, so the default
+    # is Vulkan without MTP. QWEN4_PROFILE is an override for trying another, not a
+    # way in -- the shim only ever passes the key.
+    stop_strata
+    stop_vllm
+    P4="${QWEN4_PROFILE:-qwen4-vk-vision}"
+    echo ">>> starting llama.cpp on profile $P4"
+    "$HERE/profiles.sh" set "$P4" || exit 3
+    ;;
   qwen-vllm)
     # sly-radiance, the primary engine since 2026-09-30: 262K context against
     # the radiance tree's 65K, the same ~72 tok/s decode, a better mean score,
@@ -109,5 +123,5 @@ case "$TARGET" in
     stop_vllm
     exec "$HERE/serve-strata.sh"
     ;;
-  *) echo "usage: $0 qwen-vllm|qwen-vllm-radiance|gemma-vllm|qwen-llama|coder-strata (or llama|vllm)" >&2; exit 2 ;;
+  *) echo "usage: $0 qwen-vllm|qwen-vllm-radiance|gemma-vllm|qwen-llama|qwen4-llama|coder-strata (or llama|vllm)" >&2; exit 2 ;;
 esac

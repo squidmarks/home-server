@@ -45,6 +45,13 @@ export const MODELS = {
     name: "Qwen3.8 27B Q4_K_M (llama.cpp)",
     served: ["local-qwen3.8-27b", "Qwen3.8-27B-UD-Q4_K_M.gguf"],
   },
+  "local-qwen4-35b-a3b": {
+    key: "qwen4-llama",
+    engine: "llama",
+    name: "Qwen4 35B A3B UD-Q4_K_XL (llama.cpp)",
+    // llama.cpp answers with the -a alias, and lists the GGUF's file name too.
+    served: ["local-qwen4-35b-a3b", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"],
+  },
   "local-qwen3.8-flash-next-coder": {
     key: "coder-strata",
     engine: "strata",

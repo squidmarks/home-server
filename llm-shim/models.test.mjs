@@ -94,3 +94,14 @@ test("the Strata coder is found by the name its server lists, and switches by a 
   assert.ok(MODEL_KEYS.includes("coder-strata"));
   assert.equal(residentFrom(["qwen3.8-flash-next-coder-iq1_m"]).key, "coder-strata");
 });
+
+test("Qwen4 is found by the alias llama.cpp answers with, and switches by a fixed key", async () => {
+  const { modelFor, residentFrom, MODEL_KEYS } = await import("./models.mjs");
+  assert.equal(modelFor("local-qwen4-35b-a3b").key, "qwen4-llama");
+  assert.equal(modelFor("local-qwen4-35b-a3b").engine, "llama");
+  assert.equal(modelFor("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf").id, "local-qwen4-35b-a3b");
+  assert.ok(MODEL_KEYS.includes("qwen4-llama"));
+  assert.equal(residentFrom(["local-qwen4-35b-a3b"]).key, "qwen4-llama");
+  // Sharing an engine with Qwen3.8 on llama.cpp must not make them one model.
+  assert.equal(residentFrom(["local-qwen3.8-27b"]).key, "qwen-llama");
+});

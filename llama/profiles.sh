@@ -13,7 +13,10 @@
 #
 #   model       q6           Qwen3.8-27B at Q6_K instead of Q4_K_M
 #               moe          Qwen3.6-35B-A3B, a different model (and a different alias)
+#               qwen4        Qwen4-35B-A3B UD-Q4_K_XL, on its own llama.cpp build
+#   backend     vk           (qwen4 only) the Vulkan build instead of HIP/ROCm
 #   speculate   mtp2|3|5     the MTP draft head, --spec-draft-n-max 2/3/5
+#                            (qwen4 carries its MTP head in the same GGUF)
 #               ngram        ngram-mod
 #   thinking    nopreserve   --no-reasoning-preserve (don't resend earlier thinking)
 #   prefill     cachereuse   --cache-reuse 256: reuse a common prefix by KV shifting
@@ -85,9 +88,24 @@ PORT="${LLAMA_PORT:-8090}"
 MODEL_DEFAULT="$MODELS/Qwen3.8-27B-UD-Q4_K_M.gguf"
 MTP_DRAFT="$MODELS/mtp-Qwen3.8-27B-Q4_0.gguf"
 MMPROJ="${MMPROJ:-$MODELS/mmproj-F16.gguf}"
+QWEN4_MMPROJ="${QWEN4_MMPROJ:-$MODELS/qwen4/mmproj-F16.gguf}"
 
-MODIFIERS="q6 moe mtp2 mtp3 mtp5 ngram nopreserve cachereuse ctx32k ctx64k ctx128k ub1024 ub2048 cram16 cram0 vision temp0"
-EXAMPLES="base mtp3 mtp3-temp0 mtp3-vision mtp3-ngram mtp3-nopreserve mtp3-cachereuse mtp3-ctx64k mtp3-ub2048 q6-mtp3 moe"
+# Qwen4 needs a llama.cpp newer than the one the other profiles run on (its
+# architecture landed on master in PR 33626), so it has its own checkout and two
+# builds of it side by side: HIP for gfx1201 and Vulkan (RADV). Nothing about the
+# default binary changes. The model's 11.5 GB per-layer-embedding table is read
+# from disk on demand by llama.cpp's --lazy-mode (default auto: any tensor over
+# 4 GiB), so the card holds the ~25 GB of experts and attention, not the 36 GB file.
+LLAMA_BIN_DEFAULT="$HOME/llama.cpp/build/bin/llama-server"
+QWEN4_MODEL="${QWEN4_MODEL:-$MODELS/qwen4/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf}"
+QWEN4_BIN_HIP="${QWEN4_BIN_HIP:-$HOME/llama.cpp-qwen4/build-hip/bin/llama-server}"
+QWEN4_BIN_VK="${QWEN4_BIN_VK:-$HOME/llama.cpp-qwen4/build-vk/bin/llama-server}"
+# Qwen4's own thinking-mode context default of 128K: it has far fewer attention
+# layers than a dense model, but the card is shared with 25 GB of weights.
+QWEN4_CTX="${QWEN4_CTX:-131072}"
+
+MODIFIERS="qwen4 vk q6 moe mtp2 mtp3 mtp5 ngram nopreserve cachereuse ctx32k ctx64k ctx128k ub1024 ub2048 cram16 cram0 vision temp0"
+EXAMPLES="base qwen4 qwen4-mtp2 qwen4-vk qwen4-vk-mtp2 mtp3 mtp3-temp0 mtp3-vision mtp3-ngram mtp3-nopreserve mtp3-cachereuse mtp3-ctx64k mtp3-ub2048 q6-mtp3 moe"
 CACHE_REUSE_CHUNK="${CACHE_REUSE_CHUNK:-256}"
 
 # Flags shared by every profile: all layers on the GPU, one slot (runs are serial),
@@ -101,16 +119,17 @@ common() {
 # Read a profile name into P_MODEL, P_FLAGS, P_ALIAS and the canonical P_NAME.
 # Fails on an unknown modifier, two of a kind, or a pairing we have no files for.
 parse_profile() {
-  local name="$1" part model="" mtp="" ngram="" nopreserve="" cachereuse="" ctx="" ub="" cram="" vision="" temp0=""
+  local name="$1" part model="" vk="" mtp="" ngram="" nopreserve="" cachereuse="" ctx="" ub="" cram="" vision="" temp0=""
   for part in ${name//-/ }; do
     case "$part" in
       base) ;;
-      q6 | moe)
+      q6 | moe | qwen4)
         [ -z "$model" ] || { echo "two model modifiers in '$name'" >&2; return 1; }
         model="$part" ;;
       mtp2 | mtp3 | mtp5)
         [ -z "$mtp" ] || { echo "two MTP modifiers in '$name'" >&2; return 1; }
         mtp="${part#mtp}" ;;
+      vk) vk=1 ;;
       ngram) ngram=1 ;;
       nopreserve) nopreserve=1 ;;
       cachereuse) cachereuse=1 ;;
@@ -130,8 +149,19 @@ parse_profile() {
   case "$model" in
     q6) P_MODEL="$MODELS/Qwen3.8-27B-UD-Q6_K.gguf"; P_ALIAS=local-qwen3.8-27b ;;
     moe) P_MODEL="$MODELS/Qwen3.6-35B-A3B-UD-Q4_K_M.gguf"; P_ALIAS=local-qwen3.6-35b-a3b ;;
+    qwen4) P_MODEL="$QWEN4_MODEL"; P_ALIAS=local-qwen4-35b-a3b ;;
     *) P_MODEL="$MODEL_DEFAULT"; P_ALIAS=local-qwen3.8-27b ;;
   esac
+
+  # The binary follows the model: only the Qwen4 checkout has a Vulkan build, and
+  # only it knows the Qwen4 architecture.
+  P_BIN="$LLAMA_BIN_DEFAULT"
+  if [ "$model" = qwen4 ]; then
+    if [ -n "$vk" ]; then P_BIN="$QWEN4_BIN_VK"; else P_BIN="$QWEN4_BIN_HIP"; fi
+  elif [ -n "$vk" ]; then
+    echo "vk is only built for qwen4; use qwen4-vk, not '$name'" >&2
+    return 1
+  fi
 
   # The draft head is Qwen3.8-27B's own, so it follows that model through a
   # requantisation but has no counterpart for the MoE.
@@ -141,8 +171,12 @@ parse_profile() {
   fi
 
   local flags=() spec=()
+  # Qwen4's published thinking-mode sampling is temp 1.0 (Qwen3's is 0.6, which
+  # the shared flags carry). Later flags win, so this and temp0 both override it.
+  [ "$model" = qwen4 ] && flags+=(--temp 1.0)
   if [ -n "$mtp" ]; then
-    flags+=(--model-draft "$MTP_DRAFT" -ngld 99)
+    # Qwen4's MTP head is inside its own GGUF; the older models' is a second file.
+    [ "$model" = qwen4 ] || flags+=(--model-draft "$MTP_DRAFT" -ngld 99)
     spec+=(draft-mtp)
   fi
   [ -n "$ngram" ] && spec+=(ngram-mod)
@@ -166,16 +200,24 @@ parse_profile() {
   # Unlike vLLM there is no --limit-mm-per-prompt here: llama.cpp caps images
   # only by context, so a conversation can carry many rather than one.
   if [ -n "$vision" ]; then
-    [ -f "$MMPROJ" ] || { echo "vision needs $MMPROJ (not found)" >&2; return 1; }
-    flags+=(--mmproj "$MMPROJ" --no-mmproj-offload)
+    # A projector belongs to one model: Qwen4 has its own, the rest share one.
+    local proj="$MMPROJ"
+    [ "$model" = qwen4 ] && proj="$QWEN4_MMPROJ"
+    [ -f "$proj" ] || { echo "vision needs $proj (not found)" >&2; return 1; }
+    flags+=(--mmproj "$proj")
+    # Qwen4's cache is small (linear attention), so the card has room for the
+    # encoder; the CPU encoder took ~10 s for a 640x400 image.
+    [ "$model" = qwen4 ] || flags+=(--no-mmproj-offload)
   fi
   # Greedy: top-p and top-k in the shared flags stop mattering once this is set.
   [ -n "$temp0" ] && flags+=(--temp 0)
   P_FLAGS="${flags[*]:-}"
   P_CTX="$ctx"
+  [ "$model" = qwen4 ] && P_CTX="${ctx:-$QWEN4_CTX}"
 
   local parts=()
   [ -n "$model" ] && parts+=("$model")
+  [ -n "$vk" ] && parts+=(vk)
   [ -n "$mtp" ] && parts+=("mtp$mtp")
   [ -n "$ngram" ] && parts+=(ngram)
   [ -n "$nopreserve" ] && parts+=(nopreserve)
@@ -197,6 +239,7 @@ parse_profile() {
 
 write_unit() {
   [ -f "$P_MODEL" ] || { echo "no model file: $P_MODEL" >&2; return 1; }
+  [ -x "$P_BIN" ] || { echo "no llama-server binary: $P_BIN" >&2; return 1; }
   sudo tee "$UNIT" >/dev/null <<EOF
 [Unit]
 Description=llama.cpp server (profile: $P_NAME)
@@ -207,7 +250,7 @@ Wants=network-online.target
 User=$USER
 Group=$USER
 SupplementaryGroups=render video
-ExecStart=$HOME/llama.cpp/build/bin/llama-server -m $P_MODEL $(common "$P_CTX") $P_FLAGS --host $HOST --port $PORT -a $P_ALIAS
+ExecStart=$P_BIN -m $P_MODEL $(common "$P_CTX") $P_FLAGS --host $HOST --port $PORT -a $P_ALIAS
 Restart=on-failure
 RestartSec=5
 
@@ -259,7 +302,7 @@ print(json.dumps({"profile":e["PROFILE"],"execStart":e["EXEC"],"active":e["ACTIV
     ;;
   flags)
     parse_profile "${2:?which profile}"
-    echo "$P_NAME: -m $P_MODEL $(common "$P_CTX") $P_FLAGS -a $P_ALIAS"
+    echo "$P_NAME: $P_BIN -m $P_MODEL $(common "$P_CTX") $P_FLAGS -a $P_ALIAS"
     ;;
   set)
     parse_profile "${2:?which profile}"

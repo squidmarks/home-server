@@ -97,15 +97,17 @@ export const llama = {
     return fromLlamaTimings(body?.timings);
   },
   /**
-   * llama.cpp reads images only with an --mmproj companion file loaded. No
-   * profile in profiles.sh loads one, so this is 0 unless one appears -- read
-   * from the unit rather than assumed, so it follows if that changes.
+   * llama.cpp reads images only with an --mmproj companion file loaded: 0
+   * without one. With one there is no per-prompt cap (images are limited only
+   * by context, unlike vLLM's --limit-mm-per-prompt), so the answer is "not
+   * known" and the caller's own catalog decides. Read from the unit rather
+   * than assumed, so it follows the profile in use.
    */
   async imageLimit() {
     const { readFile } = await import("node:fs/promises");
     try {
       const unit = await readFile("/etc/systemd/system/llama-server.service", "utf8");
-      return /--mmproj\b/.test(unit) ? 1 : 0;
+      return /--mmproj\b/.test(unit) ? null : 0;
     } catch {
       return null;
     }
