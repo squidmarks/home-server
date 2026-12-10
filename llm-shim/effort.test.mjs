@@ -35,3 +35,19 @@ test("a level it takes, a body without one, and an engine that reports none are 
   assert.equal(fitEffort(c, null).body, c);
   assert.deepEqual(fitEffort(c, null).changes, []);
 });
+
+test("a depth is dropped when thinking is explicitly off, because the template refuses both", () => {
+  // The service merges its default depth ("medium", fitted to "high") into a quick call that switched thinking off.
+  const { body, changes } = fitEffort({ chat_template_kwargs: { enable_thinking: false, reasoning_effort: "medium" } }, qwen4);
+  assert.deepEqual(body.chat_template_kwargs, { enable_thinking: false });
+  assert.equal(changes.length, 2);
+  // "none" and "minimal" already mean thinking is off, so they agree with it
+  const ok = { chat_template_kwargs: { enable_thinking: false, reasoning_effort: "none" } };
+  assert.equal(fitEffort(ok, qwen4).body, ok);
+  // thinking on, or unset, keeps the depth
+  const on = { chat_template_kwargs: { enable_thinking: true, reasoning_effort: "high" } };
+  assert.equal(fitEffort(on, qwen4).body, on);
+  // an engine that reports no levels is left alone, as before
+  const raw = { chat_template_kwargs: { enable_thinking: false, reasoning_effort: "medium" } };
+  assert.equal(fitEffort(raw, null).body, raw);
+});

@@ -53,5 +53,24 @@ export function fitEffort(body, offered) {
   if (kw && typeof kw === "object" && "reasoning_effort" in kw) {
     out = { ...out, chat_template_kwargs: { ...kw, reasoning_effort: fit(kw.reasoning_effort) } };
   }
+  // Thinking explicitly off AND a depth asked for contradict each other, and a
+  // template that checks (Qwen4's raises "Conflicting thinking settings") refuses
+  // the whole conversation. The usual source is a deployment-wide default depth
+  // merged into a quick call that switched thinking off (a router decision, a
+  // compaction): the explicit "off" is the stronger intent, so the depth goes.
+  const k2 = out.chat_template_kwargs;
+  if (k2 && typeof k2 === "object" && k2.enable_thinking === false && typeof k2.reasoning_effort === "string"
+      && !["none", "minimal"].includes(k2.reasoning_effort)) {
+    const { reasoning_effort: dropped, ...rest } = k2;
+    out = { ...out, chat_template_kwargs: rest };
+    changes.push(`${dropped}->(dropped: thinking is off)`);
+  }
+  if (out.enable_thinking === false || (k2 && k2.enable_thinking === false)) {
+    if (typeof out.reasoning_effort === "string" && !["none", "minimal"].includes(out.reasoning_effort)) {
+      const { reasoning_effort: dropped, ...rest } = out;
+      out = rest;
+      changes.push(`${dropped}->(dropped: thinking is off)`);
+    }
+  }
   return { body: changes.length ? out : body, changes };
 }
