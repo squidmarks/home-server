@@ -26,6 +26,7 @@ import { autoloadTarget, readLastModel, writeLastModel } from "./last-model.mjs"
 import { energyOf, powerConfig, readPlug } from "./power.mjs";
 import { MODELS, SLOT, engineModelId, modelFor, residentFrom, withAnthropicFields } from "./models.mjs";
 import { countImages, trimImages } from "./images.mjs";
+import { effortsFrom, fitEffort } from "./effort.mjs";
 import { readGpu, readHost, queueFrom } from "./telemetry.mjs";
 import { isProfileName, switcherFor, readProfile } from "./profiles.mjs";
 
@@ -105,13 +106,19 @@ async function currentBackend() {
  * switch. Believing our own record instead of asking is what let a failed start
  * leave a stale name behind and a whole sweep arm run against a dead engine.
  */
+// The reasoning levels the resident model takes (null: it reports none).
+let residentEfforts = null;
 async function residentModel(adapter, { maxAgeMs = 5000 } = {}) {
   if (!adapter) return null;
   if (resident && Date.now() - residentAt < maxAgeMs) return resident;
   let served = [];
   try {
     const r = await fetch(`${adapter.baseUrl}/v1/models`, { signal: AbortSignal.timeout(2500) });
-    if (r.ok) served = ((await r.json())?.data ?? []).map(m => m.id).filter(Boolean);
+    if (r.ok) {
+      const rows = (await r.json())?.data ?? [];
+      served = rows.map(m => m.id).filter(Boolean);
+      residentEfforts = effortsFrom(rows);
+    }
   } catch { /* engine down or starting */ }
   resident = residentFrom(served);
   residentAt = Date.now();
@@ -235,6 +242,7 @@ async function proxy(req, res, adapter) {
   //   - A conversation carrying more images than the engine takes keeps only
   //     the newest (see images.mjs); otherwise every later turn is refused.
   let imagesDropped = 0;
+  let effortChanges = "";
   if (req.method === "POST" && raw.length) {
     try {
       let parsed = JSON.parse(raw.toString("utf8"));
@@ -243,6 +251,15 @@ async function proxy(req, res, adapter) {
       if (typeof parsed?.model === "string" && real !== parsed.model) {
         parsed = { ...parsed, model: real };
         changed = true;
+      }
+      // A level the resident model's template lacks would be refused outright
+      // (see effort.mjs); fit it, and say so.
+      const fitted = fitEffort(parsed, residentEfforts);
+      if (fitted.changes.length) {
+        parsed = fitted.body;
+        changed = true;
+        effortChanges = fitted.changes.join(",");
+        console.log(`reasoning effort: ${effortChanges} (the resident model takes ${residentEfforts.join("/")})`);
       }
       if (url.pathname.endsWith("/messages") && countImages(parsed) > 0) {
         const t = trimImages(parsed, await imageLimit(adapter));
@@ -259,6 +276,7 @@ async function proxy(req, res, adapter) {
   // Said on the response too, so a caller can tell trimming from a model that
   // simply did not look at its picture.
   if (imagesDropped) res.setHeader("x-shim-images-dropped", String(imagesDropped));
+  if (effortChanges) res.setHeader("x-shim-reasoning-effort", effortChanges);
   const wantsMetrics = url.pathname.endsWith("/chat/completions") || url.pathname.endsWith("/completions");
 
   inFlight += 1;
