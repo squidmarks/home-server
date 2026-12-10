@@ -3,7 +3,7 @@
 # hold a model, so switching is always stop-then-start.
 #
 #   ./switch-engine.sh qwen-vllm    Qwen3.8 MXFP4 on vLLM (sly-radiance), 8080
-#   ./switch-engine.sh qwen4-llama  Qwen4-35B-A3B UD-Q4_K_XL on llama.cpp, 8090
+#   ./switch-engine.sh qwen4        Qwen4-35B-A3B IQ4R-V4 on Radiance, 8060
 #
 # The argument is a KEY from a fixed set, never a path and never flags. The shim
 # that calls this proxies request bodies from the studio, so the set of things
@@ -34,27 +34,36 @@ stop_vllm() {
   done
   return 0
 }
+# The Radiance container carries --restart unless-stopped as well, so it is
+# stopped, not removed, for the same reason.
+stop_radiance() {
+  docker ps -q --filter "name=radiance-qwen4" | grep -q . && { echo ">>> stopping radiance-qwen4"; docker stop radiance-qwen4 >/dev/null; }
+  for _ in $(seq 1 30); do
+    used=$(rocm-smi --showmemuse 2>/dev/null | grep -oE "VRAM%\): [0-9]+" | grep -oE "[0-9]+$" | head -1)
+    [ -z "$used" ] && break
+    [ "$used" -lt 5 ] && break
+    sleep 2
+  done
+  return 0
+}
 stop_llama() {
   if systemctl is-active --quiet llama-server; then echo ">>> stopping llama-server"; sudo systemctl stop llama-server; fi
 }
 
 case "$TARGET" in
   qwen-vllm)
-    # sly-radiance: 262K context, ~72 tok/s decode, image input.
+    # sly-radiance 1.15.7: 262K context, ~105 tok/s decode, image input.
     stop_llama
+    stop_radiance
     stop_vllm
     exec "$HERE/serve-sly.sh"
     ;;
-  qwen4-llama)
-    # Measured on the R9700 (2026-12-05): Vulkan decodes ~87 tok/s and prefills
-    # ~3,500 against HIP's ~63 and ~2,500, and MTP buys ~3% decode for ~9%
-    # prefill, so the default is Vulkan, with the vision projector, no MTP.
-    # QWEN4_PROFILE is an override for trying another, not a way in -- the shim
-    # only ever passes the key.
+  qwen4)
+    # Radiance: ~220 tok/s decode, ~9,000 prefill, 200K context, images and video.
+    # (llama.cpp Vulkan did ~78 and ~2,700; see serve-radiance.sh.)
+    stop_llama
     stop_vllm
-    P4="${QWEN4_PROFILE:-qwen4-vk-vision}"
-    echo ">>> starting llama.cpp on profile $P4"
-    "$HERE/profiles.sh" set "$P4" || exit 3
+    exec "$HERE/serve-radiance.sh"
     ;;
-  *) echo "usage: $0 qwen-vllm|qwen4-llama" >&2; exit 2 ;;
+  *) echo "usage: $0 qwen-vllm|qwen4" >&2; exit 2 ;;
 esac

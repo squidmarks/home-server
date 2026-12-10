@@ -1,4 +1,4 @@
-// One interface, two local engines.
+// One interface, the local engines.
 //
 // An adapter knows three things the shim cannot know generically: where its
 // engine listens, whether it is up, and how to get that engine's own account of
@@ -166,7 +166,49 @@ async function counters(baseUrl) {
   }
 }
 
-export const ADAPTERS = { llama, vllm };
+/**
+ * Radiance (StillDeadcode's C++/HIP server) holding Qwen4. It answers the
+ * OpenAI routes, takes llama.cpp's /props (for n_ctx) and publishes vLLM's
+ * Prometheus names, so it borrows the vLLM counters for per-request accounting
+ * and llama.cpp's /props for the window -- and says it is Radiance in the result.
+ */
+export const radiance = {
+  name: "Radiance",
+  id: "radiance",
+  baseUrl: process.env.RADIANCE_BASE_URL || "http://172.18.0.1:8060",
+  async health() {
+    try {
+      const r = await fetch(`${this.baseUrl}/health`, { signal: timeout(2500) });
+      return r.ok ? "up" : "down";
+    } catch {
+      return "down";
+    }
+  },
+  async sampleBefore() {
+    return counters(this.baseUrl);
+  },
+  async sampleAfter(before, opts) {
+    const r = fromVllmCounters(before, await counters(this.baseUrl), opts);
+    return r ? { ...r, engine: "radiance" } : r;
+  },
+  fromBody() {
+    return undefined;
+  },
+  /** Images and video are read by the model's own vision tower; no per-prompt cap is published, so the caller's catalog decides. */
+  async imageLimit() {
+    return null;
+  },
+  async contextWindow() {
+    try {
+      const r = await fetch(`${this.baseUrl}/props`, { signal: timeout(2500) });
+      return r.ok ? ctxFromProps(await r.json()) : null;
+    } catch {
+      return null;
+    }
+  },
+};
+
+export const ADAPTERS = { llama, vllm, radiance };
 
 /** The adapter named in the environment, defaulting to whichever is serving. */
 export function adapterFor(id) {
@@ -175,7 +217,7 @@ export function adapterFor(id) {
 
 /** Whichever engine is actually answering right now, or null if none is. */
 export async function detect() {
-  for (const a of [vllm, llama]) {
+  for (const a of [vllm, radiance, llama]) {
     if ((await a.health()) === "up") return a;
   }
   return null;

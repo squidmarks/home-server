@@ -63,6 +63,9 @@ export async function switcherFor(engineId, { dir } = {}) {
   if (engineId === "llama") {
     return { script: path.join(dir, "profiles.sh"), engine: "llama", switchable: true };
   }
+  if (engineId === "radiance") {
+    return { script: null, engine: "radiance", switchable: false, fixed: "iq4r-v4-mtp2" };
+  }
   if (engineId !== "vllm") return null;
   return { script: null, engine: "vllm", switchable: false, fixed: "sly" };
 }

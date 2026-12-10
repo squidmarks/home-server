@@ -1,0 +1,24 @@
+# Qwen4-35B-A3B on ONE 32 GB R9700 under Radiance (serve-radiance.sh mounts this at
+# /etc/radiance/radiance.yaml). Container: davetha/Qwen4-35B-A3B-Radiance-IQ4R-V4 (a 4-bit
+# trellis quant, GPTQ-calibrated; vision tower and MTP head kept). Starting point is the
+# container author's one-card config; the values that differ are the host-memory ones, set
+# from measurement on this box (30 GiB RAM):
+#
+#   checkpoint-slots 32   linear-state snapshots (62.5 MiB each, 2 GiB) so a repeated prefix
+#                         is reused: a repeated 16k prompt took 1.6 s with 0 slots and 0.08 s
+#                         with 32. The auto value is ~20 GiB and does not fit.
+#   prefix-cache-mib 1024 with the 19 GiB n-gram table pinned in RAM, this is what lets the
+#                         pinned placement fit (2048 pushed it to disk: ~18% slower decode)
+#   num-speculative-tokens 2  MTP depth: 2 measured fastest (0: 138, 2: 215, 3: 204 tok/s)
+server: {host: 172.18.0.1, port: 8060}
+memory: {gpu-headroom-mib: 768}
+models:
+  qwen4-35b-a3b-iq4r:
+    model: /models/iq4r/qwen4-35b-a3b-iq4r-v4.rad
+    tp: 1
+    kv-cache-dtype: i8
+    max-num-seqs: 4
+    max-model-len: 200000
+    num-speculative-tokens: 2
+    prefix-cache-mib: 1024
+    checkpoint-slots: 32

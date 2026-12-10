@@ -141,7 +141,7 @@ async function draw(){
   app.innerHTML = metrics
     + (sw ? \`<div class="card"><div class="row"><span class="dot unknown"></span>
         <span class="name">Loading \${esc(s.switching.to)}…</span>
-        <span class="note">this takes minutes: vLLM compiles kernels, llama.cpp reloads ~16&nbsp;GB</span></div>
+        <span class="note">this takes minutes: vLLM reloads and warms its kernels (~3&nbsp;min), Radiance loads ~40&nbsp;GB (~2&nbsp;min)</span></div>
         <pre>\${esc(s.switching.log || "starting…")}</pre></div>\` : "")
     + \`<h2>Model</h2>\`
     + models

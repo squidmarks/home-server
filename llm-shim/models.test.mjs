@@ -40,10 +40,10 @@ test("the desktop app's picker shows exactly one model: claude-local, named for 
 
 test("a request for the slot, or any name it has answered to, reaches the resident engine as a name it serves", () => {
   const vllm = residentFrom(["Qwen3.8"]);
-  const llama = residentFrom(["local-qwen4-35b-a3b"]);
+  const radiance = residentFrom(["qwen4-35b-a3b-iq4r"]);
   for (const id of [SLOT.id, SLOT.anthropicId, "local-qwen3.8-27b-mxfp4", "Qwen3.8", "local-qwen4-35b-a3b"]) {
     assert.equal(engineModelId(id, vllm), "local-qwen3.8-27b-mxfp4", `${id} on vLLM`);
-    assert.equal(engineModelId(id, llama), "local-qwen4-35b-a3b", `${id} on llama.cpp`);
+    assert.equal(engineModelId(id, radiance), "qwen4-35b-a3b-iq4r", `${id} on Radiance`);
   }
   // Names this registry does not know pass through, so the engine's own error stands.
   for (const id of ["mystery-7b", "local-gemma-4-26b-a4b", undefined]) {
@@ -78,13 +78,12 @@ test("whichever engine is resident is what the slot names", () => {
   const out = withAnthropicFields({
     object: "list",
     data: [
-      { id: "local-qwen4-35b-a3b", object: "model", created: 1, owned_by: "llamacpp", max_model_len: 131072 },
-      { id: "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", object: "model", created: 1 },
+      { id: "qwen4-35b-a3b-iq4r", object: "model", created: 1, owned_by: "radiance", max_model_len: 200000 },
     ],
   });
   assert.deepEqual(out.data.map(m => m.id), [SLOT.id, SLOT.anthropicId]);
   assert.equal(out.data[0].served_model_id, "local-qwen4-35b-a3b");
-  assert.equal(picker(out)[0].display_name, "Qwen4 35B A3B UD-Q4_K_XL (llama.cpp)");
+  assert.equal(picker(out)[0].display_name, "Qwen4 35B A3B IQ4R-V4 (Radiance)");
 });
 
 test("every row carries Anthropic's common fields, and the list says it is complete", () => {
@@ -119,9 +118,10 @@ test("an empty or broken engine answer stays empty", () => {
 test("both engines are found by the names they answer with, and switch by a fixed key", () => {
   assert.deepEqual(Object.keys(MODELS), ["local-qwen3.8-27b-mxfp4", "local-qwen4-35b-a3b"]);
   assert.equal(modelFor("Qwen3.8").key, "qwen-vllm");
-  assert.equal(modelFor("local-qwen4-35b-a3b").key, "qwen4-llama");
+  assert.equal(modelFor("local-qwen4-35b-a3b").key, "qwen4");
+  assert.equal(modelFor("qwen4-35b-a3b-iq4r").id, "local-qwen4-35b-a3b");
   assert.equal(modelFor("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf").id, "local-qwen4-35b-a3b");
-  assert.equal(residentFrom(["local-qwen4-35b-a3b"]).engine, "llama");
+  assert.equal(residentFrom(["qwen4-35b-a3b-iq4r"]).engine, "radiance");
   assert.equal(residentFrom(["Qwen3.8-MXFP4"]).engine, "vllm");
   // Models that were removed no longer resolve to anything.
   for (const id of ["local-gemma-4-26b-a4b", "local-qwen3.8-27b", "local-qwen3.8-flash-next-coder"]) {

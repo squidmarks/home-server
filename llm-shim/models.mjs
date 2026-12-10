@@ -1,7 +1,7 @@
 // What a model id means: which engine serves it, and the one fixed key the
 // privileged switch script will accept for it.
 //
-// Two engines can hold the card -- Qwen3.8 on vLLM and Qwen4 on llama.cpp -- but
+// Two engines can hold the card -- Qwen3.8 on vLLM and Qwen4 on Radiance -- but
 // a caller only ever sees ONE model, the Qwen slot (SLOT.id). Whichever engine is
 // running answers for it; which one runs is chosen at the box, on the admin
 // page, never by a request. Every id this shim used to publish (the registry
@@ -46,12 +46,13 @@ export const MODELS = {
     engineName: "local-qwen3.8-27b-mxfp4",
   },
   "local-qwen4-35b-a3b": {
-    key: "qwen4-llama",
-    engine: "llama",
-    name: "Qwen4 35B A3B UD-Q4_K_XL (llama.cpp)",
-    // llama.cpp answers with the -a alias, and lists the GGUF's file name too.
-    served: ["local-qwen4-35b-a3b", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"],
-    engineName: "local-qwen4-35b-a3b",
+    key: "qwen4",
+    engine: "radiance",
+    name: "Qwen4 35B A3B IQ4R-V4 (Radiance)",
+    // Radiance answers with its config's model key. The old llama.cpp names stay
+    // here so a studio or a recorded result that used one still resolves.
+    served: ["qwen4-35b-a3b-iq4r", "local-qwen4-35b-a3b", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"],
+    engineName: "qwen4-35b-a3b-iq4r",
   },
 };
 

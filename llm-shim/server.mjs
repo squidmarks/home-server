@@ -83,6 +83,10 @@ let residentSince = 0;
 let lastSaved = readLastModel(LAST_MODEL_FILE);
 
 const json = (res, code, body) => {
+  // A handler that fails after it has begun answering (a proxied stream that dies
+  // mid-way) must end that answer, not try to start a second one: writeHead after
+  // headers throws, and an uncaught throw here took the whole shim down.
+  if (res.headersSent) { res.end(); return; }
   const s = JSON.stringify(body);
   res.writeHead(code, { "content-type": "application/json", "content-length": Buffer.byteLength(s) });
   res.end(s);
@@ -131,6 +135,8 @@ async function engineStarting() {
   const yes = async (cmd, args) => { try { return (await run(cmd, args, { timeout: 5000 })).stdout.trim() !== ""; } catch { return false; } };
   return (
     (await yes("docker", ["ps", "-q", "--filter", "name=vllm", "--filter", "status=running"]))
+    // Radiance's container takes ~2 minutes to load the model and answers nothing meanwhile.
+    || (await yes("docker", ["ps", "-q", "--filter", "name=radiance", "--filter", "status=running"]))
     || (await run("systemctl", ["is-active", "llama-server"], { timeout: 5000 }).then(r => r.stdout.trim() === "active", () => false))
   );
 }
