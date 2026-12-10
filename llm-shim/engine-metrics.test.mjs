@@ -124,3 +124,17 @@ test("a request that queried no cache reports neither a count nor a rate", () =>
   assert.equal(m.cachedTokens, undefined);
   assert.equal(m.cacheHitRate, undefined);
 });
+
+test("Radiance's decode rate comes from its per-request decode time, not its inter-token latency", () => {
+  // Measured on the box: 2,376 tokens, 10.15 s of decode, and an inter-token
+  // latency that summed to 0.052 s (which reads as ~45,000 tok/s).
+  const before = { "vllm:generation_tokens_total": 0, "vllm:inter_token_latency_seconds_sum": 0, "vllm:inter_token_latency_seconds_count": 0, "vllm:request_decode_time_seconds_sum": 0, "vllm:prompt_tokens_total": 0 };
+  const after = { "vllm:generation_tokens_total": 2376, "vllm:inter_token_latency_seconds_sum": 0.052, "vllm:inter_token_latency_seconds_count": 10, "vllm:request_decode_time_seconds_sum": 10.15, "vllm:prompt_tokens_total": 1000 };
+  const m = fromVllmCounters(before, after, { exclusive: true, decode: "request" });
+  assert.equal(m.predictedTokensPerSec, 234.1);
+  assert.equal(m.predictedMs, 10150);
+  assert.equal(m.steps, undefined);
+  assert.equal(m.tokensPerStep, undefined);
+  // vLLM's own reading is unchanged
+  assert.ok(fromVllmCounters(before, after, { exclusive: true }).predictedTokensPerSec > 10000);
+});

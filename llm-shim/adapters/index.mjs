@@ -188,7 +188,9 @@ export const radiance = {
     return counters(this.baseUrl);
   },
   async sampleAfter(before, opts) {
-    const r = fromVllmCounters(before, await counters(this.baseUrl), opts);
+    // Decode time from the per-request counter: its inter-token latency is not
+    // a usable one (see engine-metrics.mjs).
+    const r = fromVllmCounters(before, await counters(this.baseUrl), { ...opts, decode: "request" });
     return r ? { ...r, engine: "radiance" } : r;
   },
   fromBody() {

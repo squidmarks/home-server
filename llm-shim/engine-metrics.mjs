@@ -74,7 +74,7 @@ export function parsePrometheus(text = "") {
  * that happened, and gets nothing rather than a number that is quietly the sum
  * of two requests.
  */
-export function fromVllmCounters(before, after, { exclusive = true } = {}) {
+export function fromVllmCounters(before, after, { exclusive = true, decode = "itl" } = {}) {
   if (!before || !after || !exclusive) return undefined;
   const d = k => {
     const v = (after[k] ?? 0) - (before[k] ?? 0);
@@ -82,8 +82,15 @@ export function fromVllmCounters(before, after, { exclusive = true } = {}) {
   };
   const predictedTokens = d("vllm:generation_tokens_total");
   const promptTokens = d("vllm:prompt_tokens_total");
-  const itlSum = d("vllm:inter_token_latency_seconds_sum");
-  const itlCount = d("vllm:inter_token_latency_seconds_count");
+  // Where the time spent generating comes from. vLLM's inter-token latency is
+  // right for vLLM. Radiance publishes the same name but does not fill it in
+  // like that: 0.05 s in total across ten requests that generated 2,376 tokens,
+  // which divides out to ~45,000 tok/s. Its per-request decode time is what
+  // matches the wall clock (2,376 tokens / 10.2 s = 234 tok/s), so it is read
+  // instead ("request"), and it has no step count to offer.
+  const byRequest = decode === "request";
+  const itlSum = byRequest ? d("vllm:request_decode_time_seconds_sum") : d("vllm:inter_token_latency_seconds_sum");
+  const itlCount = byRequest ? undefined : d("vllm:inter_token_latency_seconds_count");
   const ttftSum = d("vllm:time_to_first_token_seconds_sum");
   const draftTokens = d("vllm:spec_decode_num_draft_tokens_total");
   const draftAccepted = d("vllm:spec_decode_num_accepted_tokens_total");
