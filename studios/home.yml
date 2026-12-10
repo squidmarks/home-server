@@ -86,6 +86,9 @@ services:
       APPLICATION_AUTH: '{"witness-agent-studio":{"issuers":[],"clients":[],"customer":"dev-customer"},"home-agent-studio":{"issuers":[],"clients":[],"customer":"dev-customer"},"admin-studio":{"issuers":[],"clients":[],"customer":"dev-customer"}}'
       DEFAULT_MODEL: ${DEFAULT_MODEL:-claude-sonnet-5}
       ROUTER_MODEL: ${DEFAULT_MODEL:-claude-sonnet-5}
+      # The chat's reasoning depth. The Qwen slot takes low/high/xhigh (no medium),
+      # so the unset default (medium) would send nothing and leave the model's own.
+      ROUTER_REASONING_EFFORT: ${ROUTER_REASONING_EFFORT:-high}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY}
       ANTHROPIC_WORKSPACE_ID: ${ANTHROPIC_WORKSPACE_ID:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY}
