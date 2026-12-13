@@ -13,6 +13,9 @@ if [ -f "$_HL_DIR/.env" ]; then
 fi
 export AGENT_STUDIO_DIR="${AGENT_STUDIO_DIR:-$HOME/agent-studio}"          # checkout of the agent-studio repo
 BENCH_DIR="${BENCH_DIR:-$AGENT_STUDIO_DIR/scripts/bench}"                   # the benchmark code (from agent-studio)
+# The folder holding the studio checkouts beside agent-studio (studio-investment, ...),
+# whose bench/ folders are the bench studios (agent-studio ADR-0251).
+export BENCH_STUDIOS_ROOT="${BENCH_STUDIOS_ROOT:-$(dirname "$AGENT_STUDIO_DIR")}"
 ENV_DIR="${ENV_DIR:-$AGENT_STUDIO_DIR}"                                     # where the *.env files live (never in git)
 STUDIOS_DIR="${STUDIOS_DIR:-$_HL_DIR/studios}"                              # the studio compose files
 MONGO_CONTAINER="${MONGO_CONTAINER:-mongo-mongo-1}"                         # the shared MongoDB container
@@ -33,7 +36,7 @@ if [ -n "$INFERENCE_FQDN" ]; then
 else
   export LLAMA_METRICS_URL="${LLAMA_METRICS_URL:-http://172.18.0.1:8090/metrics}"
 fi
-export RUN_STATE_DIR="${RUN_STATE_DIR:-$ENV_DIR/benchmark-run-state}"
+export RUN_STATE_DIR="${RUN_STATE_DIR:-$ENV_DIR/investment-run-state}"
 export BENCHMARK_STATE_DIR="${BENCHMARK_STATE_DIR:-$ENV_DIR/benchmark-state}"
 # The box's own tailnet name. `tailscale serve` answers on the FQDN and nothing
 # else, so any URL that points at a served port has to use it -- a link built

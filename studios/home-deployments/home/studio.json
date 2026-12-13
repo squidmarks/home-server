@@ -1,4 +1,15 @@
 {
+  "capabilities": {
+    "product-feedback": {
+      "default": "on"
+    },
+    "web-research": {
+      "default": "on",
+      "config": {
+        "requests": "read-write"
+      }
+    }
+  },
   "mcpTemplates": [
     {
       "id": "tavily",
@@ -8,7 +19,10 @@
       "authType": "bearer",
       "credentialLabel": "Tavily API key",
       "credentialHelpUrl": "https://app.tavily.com",
-      "toolFilter": ["tavily_search", "tavily_extract"]
+      "toolFilter": [
+        "tavily_search",
+        "tavily_extract"
+      ]
     }
   ]
 }

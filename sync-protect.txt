@@ -3,6 +3,7 @@
 # rsync "protect" filter rules, read by sync-agent-studio.sh.
 P /home-deployments/
 P /benchmark-run-state/
+P /investment-run-state/
 P /benchmark-state/
 P /bench-baselines/
 P /.build-info

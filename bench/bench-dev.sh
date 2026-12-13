@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Development benchmark against a bench studio (ADR-0020; BENCH_STUDIO, default
-# investment). Run on the bench box.
+# Development benchmark against a bench studio (agent-studio ADR-0020, ADR-0251;
+# BENCH_STUDIO, default investment). Run on the bench box.
 #   ./bench-dev.sh run <model> [case ...]
 #
 # Starts the studio's runtime once for <model> (and the current inference
@@ -16,12 +16,14 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/../env.sh"
 cd "$BENCH_DIR"
-# The bench studio this run drives (ADR-0020): its definition, in the agent-studio
-# checkout, says how its runtime starts, which database it owns, what is disabled
-# and which outside world gets reset. Only `investment` has one so far.
+# The bench studio this run drives (ADR-0020): its definition, in the studio's own
+# checkout beside agent-studio (studio-<name>/bench/studio.json, ADR-0251), says how
+# its runtime starts, which database it owns, what is disabled and which outside
+# world gets reset. Only `investment` has one so far.
 STUDIO="${BENCH_STUDIO:-investment}"
-DEF="$BENCH_DIR/studios/$STUDIO.json"
-[ -f "$DEF" ] || { echo "no bench studio definition: $DEF" >&2; exit 2; }
+STUDIO_CHECKOUT="$BENCH_STUDIOS_ROOT/studio-$STUDIO"
+DEF="$STUDIO_CHECKOUT/bench/studio.json"
+[ -f "$DEF" ] || { echo "no bench studio definition: $DEF (sync the studio's checkout: sync-agent-studio.sh)" >&2; exit 2; }
 def() { python3 - "$DEF" "$1" <<'PY'
 import json, sys
 v = json.load(open(sys.argv[1]))
@@ -35,17 +37,37 @@ COMPOSE=(docker compose -p "$(def runtime.project)" --env-file "$ENV_FILE" -f "$
 CONTAINER=$(def runtime.container)
 PORT=$(def runtime.port)
 DB=$(def runtime.database)
+# The runtime's database user is named after its database, and its password is
+# <DATABASE>_DB_PASSWORD in the runtime's env file (investment_run:
+# INVESTMENT_RUN_DB_PASSWORD).
+DB_PASSWORD=$(grep "^$(echo "$DB" | tr '[:lower:]' '[:upper:]')_DB_PASSWORD=" "$ENV_FILE" | cut -d= -f2)
 # Exported: every compose call (up and down) interpolates the whole file.
 export DISABLED_TOOLS; DISABLED_TOOLS=$(def sandbox.disabledTools)
 MONGO_ROOT_PW=$(grep '^MONGO_ROOT_PASSWORD=' "$MONGO_ENV" | cut -d= -f2)
 MONGO_URI_ROOT="mongodb://root:${MONGO_ROOT_PW}@localhost:27017/?authSource=admin"
-GUIDANCE_DIR=$AGENT_STUDIO_DIR/profiles/benchmark/engine/src/context
+# The studio's router guidance, from its checkout: the runtime's engine runner
+# mounts it, so tuning it is an edit plus a restart, no rebuild.
+export GUIDANCE_DIR="$STUDIO_CHECKOUT/engine/src/context"
 BASELINE_DIR="$ENV_DIR/bench-baselines"
 BASELINE="$BASELINE_DIR/$STUDIO.archive.gz"
 RUNTIME_JSON=""
 # Local models through the shim on the inference box (env.sh). The runtime reads
 # it at startup, so it must be set before runtime_up, not per case.
 export LOCAL_LLM_BASE_URL="$SHIM_BASE_URL"
+
+# The call-token pair the runtime's service signs with and its runners check (ADR-0117).
+# Made fresh for every start and never written anywhere: the runtime is throwaway,
+# and it shares no key with the home stack. Exported for every compose call.
+call_token_keys() {
+  local dir; dir=$(mktemp -d)
+  openssl genpkey -algorithm ed25519 -out "$dir/k" 2>/dev/null &&
+    openssl pkey -in "$dir/k" -pubout -out "$dir/p" 2>/dev/null || { rm -rf "$dir"; return 1; }
+  export ENGINE_CALL_TOKEN_SIGNING_KEY="bench=$(base64 -w0 < "$dir/k")"
+  export ENGINE_CALL_TOKEN_PUBLIC_KEYS="bench=$(base64 -w0 < "$dir/p")"
+  rm -rf "$dir"
+}
+# compose interpolates the whole file on `down` too; any value will do there.
+export ENGINE_CALL_TOKEN_SIGNING_KEY="${ENGINE_CALL_TOKEN_SIGNING_KEY:-unset}" ENGINE_CALL_TOKEN_PUBLIC_KEYS="${ENGINE_CALL_TOKEN_PUBLIC_KEYS:-unset}"
 
 mongo() { docker exec "$MONGO_CONTAINER" mongosh --quiet "$MONGO_URI_ROOT" --eval "$1" >/dev/null; }
 clear_state() { mkdir -p "$RUN_STATE_DIR" && rm -f "$RUN_STATE_DIR/KILL" "$RUN_STATE_DIR/faults.json"; }
@@ -60,13 +82,19 @@ runtime_up() {
   mongo "db.getSiblingDB(\"$DB\").dropDatabase()"
   clear_state
   mkdir -p "$BASELINE_DIR"
+  call_token_keys || { echo "could not make the runtime's call-token keys" >&2; return 1; }
   BENCH_MODEL="$model" LOCAL_LLM_CHAT_TEMPLATE_KWARGS="${BENCH_KWARGS:-}" \
   RUNTIME_CLOCK_ISO="${RUNTIME_CLOCK_ISO:-}" \
     "${COMPOSE[@]}" up -d --force-recreate >/dev/null 2>"$BASELINE_DIR/.compose-err" ||
     { echo "the $STUDIO runtime could not be started:" >&2; cat "$BASELINE_DIR/.compose-err" >&2; return 1; }
-  local ok=""
+  # Up means the service answers AND the studio's engine runner is reachable
+  # through it: the baseline must be what a started studio leaves, not a service
+  # still waiting for its engine.
+  local engine ok=""; engine=$(def applicationId)
   for _ in $(seq 1 60); do
-    curl -fs "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 && { ok=1; break; }
+    curl -fs "http://127.0.0.1:$PORT/health" 2>/dev/null | python3 -c 'import json,sys
+d=json.load(sys.stdin)
+sys.exit(0 if any(e.get("engine")==sys.argv[1] and e.get("reachable") for e in d.get("engines") or []) else 1)' "$engine" 2>/dev/null && { ok=1; break; }
     sleep 2
   done
   if [ -z "$ok" ]; then
@@ -120,8 +148,8 @@ PY
 record_failure() {
   local run_id="$1" model="$2" id="$3" why="$4"
   mkdir -p "results/$run_id/$model"
-  printf '{"runId":"%s","model":"%s","caseId":"%s","title":"%s","suite":"investment","passed":0,"total":0,"checks":[],"metrics":{},"turns":[],"error":"%s"}\n' \
-    "$run_id" "$model" "$id" "$id" "$why" > "results/$run_id/$model/$id.json"
+  printf '{"runId":"%s","model":"%s","caseId":"%s","title":"%s","suite":"%s","passed":0,"total":0,"checks":[],"metrics":{},"turns":[],"error":"%s"}\n' \
+    "$run_id" "$model" "$id" "$id" "$STUDIO" "$why" > "results/$run_id/$model/$id.json"
   echo "== $model :: $id ... ERROR $why" >&2
 }
 
@@ -208,10 +236,11 @@ except Exception: print("")' 2>/dev/null)" != "up" ]; then
   local case_started; case_started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   set +e
   docker run --rm --name bench-runner --network "$DOCKER_NETWORK" -v "$PWD":/bench -v "$GUIDANCE_DIR":/guidance:ro -w /bench \
+    -v "$STUDIO_CHECKOUT":"/studios/studio-$STUDIO":ro -e BENCH_STUDIOS_ROOT=/studios \
     --user "$(id -u):$(id -g)" -e HOME=/tmp -e npm_config_cache=/tmp/.npm \
     --env-file "$ENV_FILE" \
     -e BENCH_URL="http://$CONTAINER:3001" -e BENCH_STUDIO="$STUDIO" -e BENCH_RUNTIME_JSON="$RUNTIME_JSON" \
-    -e BENCH_MONGO_URI="mongodb://benchmark_run:$(grep '^BENCHMARK_RUN_DB_PASSWORD=' "$ENV_FILE" | cut -d= -f2)@${MONGO_HOST}:27017/$DB?authSource=admin" \
+    -e BENCH_MONGO_URI="mongodb://$DB:$DB_PASSWORD@${MONGO_HOST}:27017/$DB?authSource=admin" \
     -e BENCH_RUN_ID="$run_id" -e GUIDANCE_DIR=/guidance -e BENCH_CODE_VERSION="$BENCH_CODE_VERSION" \
     -e BENCH_MODEL_LABEL="$label" -e BENCH_INFERENCE_JSON="${BENCH_INFERENCE_JSON:-}" \
     -e BENCH_SERVER_JSON="$server_json" \

@@ -15,3 +15,15 @@ studio.example.com), served by `caddy/`.
 To add a studio: add a folder here, add its web service to `studios/home.yml`,
 its name to `caddy/Caddyfile`, its origin to `CORS_ORIGINS` and
 `PANEL_FRAME_ANCESTORS`, and its engine to `PROFILES`; then re-render.
+
+## studio.json: what each studio is offered
+
+A studio's optional `studio.json` sits beside its `deployment.json`. Its
+`capabilities` lists the service capabilities that studio is offered
+(agent-studio ADR-0219): `product-feedback` (run by the agent-service) and
+`web-research` (run by the `capabilities-utilities` runner in
+`studios/home.yml`, which holds the search key). A studio that does not list
+one has none of its tools, and an offer of one the service has not installed
+(`SERVICE_CAPABILITIES`) stops the service at start-up. Home and Witness are
+offered both, web research with `requests: "read-write"`. Deploy the service,
+the capabilities runner and the studio runners together.

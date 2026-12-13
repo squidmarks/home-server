@@ -1,0 +1,13 @@
+{
+  "capabilities": {
+    "product-feedback": {
+      "default": "on"
+    },
+    "web-research": {
+      "default": "on",
+      "config": {
+        "requests": "read-write"
+      }
+    }
+  }
+}

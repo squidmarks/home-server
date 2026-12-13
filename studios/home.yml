@@ -55,8 +55,8 @@ services:
       NODE_ENV: production
       AGENT_SERVICE_PORT: "3001"
       LOG_LEVEL: info
-      # The Investment Studio (benchmark-engine) is not here: it exists only for the
-      # model bench, which starts its own throwaway copy per case (bench/, ADR-0020).
+      # The Investment Studio is not here: it exists only for the model bench,
+      # which starts its own throwaway copy per case (investment-run.yml, ADR-0020).
       # No engine loads in the service (ADR-0117): Home's and Witness's run in
       # home-runner and witness-runner below, which this service calls with
       # short-lived tokens signed by ENGINE_CALL_TOKEN_SIGNING_KEY (the runners
@@ -96,7 +96,6 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       # Decision model key (ADR-0033); tenant secret of the same name wins.
       DECISION_MODEL_API_KEY: ${DECISION_MODEL_API_KEY:-}
-      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
       LOCAL_LLM_BASE_URL: ${LOCAL_LLM_BASE_URL:-}
       # Qwen3.8's template defaults to reasoning_effort "xhigh" (about 2x wall
       # clock, and sometimes a blank reply at the token cap). Pin medium; a
@@ -117,13 +116,13 @@ services:
       # Where outside systems post into this box's notification threads (ADR-0054 §6):
       # the Cloudflare tunnel route inbound.<domain>, which passes only that route.
       INBOUND_PUBLIC_URL: ${INBOUND_PUBLIC_URL:-}
-      # Service capabilities this agent-service loads (ADR-0119). Product feedback
-      # runs here, for every studio; it derives requester refs from
-      # SECRETS_ENCRYPTION_KEY, so no FEEDBACK_REQUESTER_SECRET is needed. Web
-      # research (search and fetch) runs here too since AS-0125 Part C, with
-      # TAVILY_API_KEY above for every studio; without it in this list, Home and
-      # Witness lose their web tools.
-      SERVICE_CAPABILITIES: product-feedback,web-research
+      # Service capabilities this agent-service installs (ADR-0119, ADR-0219).
+      # Product feedback runs here, for every studio; it derives requester refs
+      # from SECRETS_ENCRYPTION_KEY, so no FEEDBACK_REQUESTER_SECRET is needed.
+      # Web research runs in the capabilities-utilities runner below, which holds
+      # the search key; the service has none. A studio has a capability only when
+      # its studio.json (home-deployments/<studio>) offers it.
+      SERVICE_CAPABILITIES: product-feedback,capabilities-utilities(web-research)=http://capabilities-utilities:8790
       # Product feedback (ADR-0053 §8): the PM studio and this box's reporting key.
       FEEDBACK_PM_URL: ${FEEDBACK_PM_URL:-}
       FEEDBACK_PM_KEY: ${FEEDBACK_PM_KEY:-}
@@ -134,9 +133,27 @@ services:
     volumes:
       - ${AGENT_STUDIO_DIR:-${HOME}/agent-studio}/home-deployments:/deployments:ro
     depends_on:
+      - capabilities-utilities
       - home-runner
       - witness-runner
       - admin-runner
+
+  # Web research (web_search, web_extract, and http_request where a studio offers
+  # read-write) for every studio, in its own runner (agent-studio ADR-0219), built
+  # from the capabilities-utilities repository on the Mac and loaded here by
+  # studios/ship-studio-images.sh. Installed by the service's SERVICE_CAPABILITIES,
+  # so it has no registration key. TAVILY_API_KEY is here only.
+  capabilities-utilities:
+    image: capabilities-utilities-runner:latest
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      NODE_ENV: production
+      RUNNER_NAME: capabilities-utilities
+      AGENT_SERVICE_URL: http://agent-service:3001
+      ENGINE_CALL_TOKEN_PUBLIC_KEYS: ${ENGINE_CALL_TOKEN_PUBLIC_KEYS}
+      RUNNER_INTERNAL_PORT: "8790"
+      TAVILY_API_KEY: ${TAVILY_API_KEY:?TAVILY_API_KEY is the web-research runner's search key}
 
   # Home's engine runner (ADR-0117): Home's tools (Home Assistant, Spotify) and
   # session resolver, from its own image (below). Home's settings live here,
@@ -271,6 +288,8 @@ services:
       # Its own session secret, so one studio's session cookie is no good at another (ADR-0140).
       NEXTAUTH_SECRET: ${HOME_NEXTAUTH_SECRET:-${NEXTAUTH_SECRET}}
       NEXTAUTH_URL: https://home.${STUDIOS_DOMAIN}
+      # Platform admins' user menu links to Admin Studio (agent-studio ADR-0249).
+      PLATFORM_ADMIN_URL: https://admin.${STUDIOS_DOMAIN}
     depends_on:
       - agent-service
 
@@ -298,6 +317,8 @@ services:
       # Its own session secret, so one studio's session cookie is no good at another (ADR-0140).
       NEXTAUTH_SECRET: ${WITNESS_NEXTAUTH_SECRET:-${NEXTAUTH_SECRET}}
       NEXTAUTH_URL: https://witness.${STUDIOS_DOMAIN}
+      # Platform admins' user menu links to Admin Studio (agent-studio ADR-0249).
+      PLATFORM_ADMIN_URL: https://admin.${STUDIOS_DOMAIN}
     depends_on:
       - agent-service
 

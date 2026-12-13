@@ -18,7 +18,9 @@ services:
       DATA_DIR: /data
       CASES_DIR: /cases
       BENCH_LIB: /bench-lib
-      STUDIOS_DIR: /studios
+      # The studio checkouts beside agent-studio; each studio-<name>/bench/ is a
+      # bench studio the UI can run (agent-studio ADR-0251).
+      BENCH_STUDIOS_ROOT: /studios
       BENCH_GUIDE: /guide/bench-guide.md
     # The MCP endpoint's key and settings (ADR-0021), never in this repo:
     #   BENCH_MCP_KEY=bmk_...          required by POST /mcp
@@ -34,7 +36,7 @@ services:
       - ${AGENT_STUDIO_DIR:-${HOME}/agent-studio}/scripts/bench/cases:/cases
       # not /lib: that would shadow the container's system libraries
       - ${AGENT_STUDIO_DIR:-${HOME}/agent-studio}/scripts/bench/lib:/bench-lib:ro
-      - ${AGENT_STUDIO_DIR:-${HOME}/agent-studio}/scripts/bench/studios:/studios:ro
+      - ${BENCH_STUDIOS_ROOT:-${HOME}}/studio-investment/bench:/studios/studio-investment/bench:ro
       - ${AGENT_STUDIO_DIR:-${HOME}/agent-studio}/docs:/guide:ro
     ports:
       - "127.0.0.1:3400:3400"

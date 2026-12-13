@@ -19,4 +19,14 @@ rsync -a --delete --filter="merge sync-protect.txt" --exclude-from=sync-excludes
 # new cases from the repo are added, but cases already on the box are never overwritten
 rsync -a --ignore-existing "$SRC"/scripts/bench/cases/ "$HOST":agent-studio/scripts/bench/cases/
 echo "$version" | ssh "$HOST" 'cat > ~/agent-studio/.build-info'
+# The studio checkouts whose bench/ folders are bench studios (agent-studio ADR-0251),
+# beside agent-studio on the box as here: their definitions, packs and the guidance
+# the bench runtime's engine runner mounts. BENCH_STUDIO_REPOS overrides the list.
+for s in ${BENCH_STUDIO_REPOS:-studio-investment}; do
+  dir="$(dirname "$SRC")/$s"
+  [ -d "$dir/bench" ] || { echo "warning: no bench studio at $dir; not synced" >&2; continue; }
+  rsync -a --delete --exclude '.git/' --exclude 'node_modules/' --exclude 'dist/' --exclude '*.env' --exclude '.env*' \
+    "$dir"/ "$HOST":"$s"/
+  echo "synced $dir to $HOST:$s as $(git -C "$dir" rev-parse --short HEAD)"
+done
 echo "synced $SRC to $HOST:agent-studio as $version"

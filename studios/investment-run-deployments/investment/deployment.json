@@ -1,0 +1,6 @@
+{
+  "name": "investment",
+  "engine": "investment-agent-studio",
+  "applicationId": "investment-agent-studio",
+  "studioPublicUrl": "http://127.0.0.1:3511"
+}

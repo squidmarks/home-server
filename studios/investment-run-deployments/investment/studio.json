@@ -1,0 +1,5 @@
+{
+  "capabilities": {
+    "web-research": { "default": "on", "config": { "requests": "read" } }
+  }
+}
