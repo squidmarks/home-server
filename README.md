@@ -58,7 +58,7 @@ Running the benchmark: use **New run** in the Model Bench UI, or on `home`
 
 1. Docker, Tailscale, and a `platform` docker network (`docker network create platform`).
 2. `mongo/` first (create `mongo/.env` with `MONGO_ROOT_PASSWORD`), then everything else.
-3. `studios/setup-investment-run.sh` (the bench's throwaway Investment studio), which writes `investment-run.env` (keys copied from an older `benchmark-run.env` or `benchmark.env`; fill in any that are blank yourself).
+3. `studios/setup-investment-run.sh` (the bench's throwaway Investment studio), which writes `investment-run.env` (keys copied from an older `benchmark-run.env`, `benchmark.env` or `studios.env`; fill in any that are blank yourself).
 4. `tailscale/serve.sh`.
 5. For the bench (on `home`): `~/infra/.env` with `INFERENCE_FQDN`, the bench env files, `bench/mongo-users.sh`, the bench UI compose (`bench/ui`), then `deploy.sh home` installs and starts the worker.
 

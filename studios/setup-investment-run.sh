@@ -3,16 +3,16 @@
 #   ~/infra/studios/setup-investment-run.sh
 # Creates the investment_run Mongo user and writes investment-run.env beside the
 # agent-studio checkout. The API keys (Anthropic, OpenAI, Alpaca, Tavily) are
-# copied from the old benchmark-run.env when it exists, else from benchmark.env;
-# nothing is printed. Leaves an existing investment-run.env alone.
+# copied from the old benchmark-run.env when it exists, else from benchmark.env,
+# else from the studios' studios.env; nothing is printed. Leaves an existing investment-run.env alone.
 set -euo pipefail
 . "$(dirname "$0")/../env.sh"
 cd "$ENV_DIR"
 ENV_FILE=investment-run.env
 [ -f "$ENV_FILE" ] && { echo "$ENV_FILE already exists; leaving it alone."; exit 0; }
 SRC=""
-for f in benchmark-run.env benchmark.env; do [ -f "$f" ] && { SRC=$f; break; }; done
-[ -n "$SRC" ] || { echo "no benchmark-run.env or benchmark.env to copy the API keys from" >&2; exit 1; }
+for f in benchmark-run.env benchmark.env studios.env; do [ -f "$f" ] && { SRC=$f; break; }; done
+[ -n "$SRC" ] || { echo "no benchmark-run.env, benchmark.env or studios.env to copy the API keys from" >&2; exit 1; }
 
 ROOT_PW=$(grep '^MONGO_ROOT_PASSWORD=' "$MONGO_ENV" | cut -d= -f2)
 DB_PW=$(openssl rand -hex 24)
